@@ -35,7 +35,55 @@ class ServiceQuotasServiceTest {
     private static EmulatorConfig defaultConfig() {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().servicequotas().standardOnDemandVcpus()).thenReturn(5);
+        when(config.services().servicequotas().rulesPerSecurityGroup()).thenReturn(60);
         return config;
+    }
+
+    private static final String RULES_CODE = "L-0EA8095F";
+
+    private ServiceQuotasService withRules(int value) {
+        EmulatorConfig config = defaultConfig();
+        when(config.services().servicequotas().rulesPerSecurityGroup()).thenReturn(value);
+        return new ServiceQuotasService(new InMemoryStorageFactory(ACCOUNT_ID), new ObjectMapper(), config);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 120, 1000})
+    void appliedRulesPerSecurityGroupUsesConfiguredValue(int value) {
+        JsonNode quota = withRules(value).getServiceQuota("vpc", RULES_CODE, "us-east-1", ACCOUNT_ID).path("Quota");
+        assertEquals("Inbound or outbound rules per security group", quota.path("QuotaName").asText());
+        assertEquals((double) value, quota.path("Value").asDouble());
+        assertTrue(quota.path("Adjustable").asBoolean());
+        assertEquals("ACCOUNT", quota.path("QuotaAppliedAtLevel").asText());
+    }
+
+    @Test
+    void awsDefaultRulesPerSecurityGroupStaysSixtyWhateverIsConfigured() {
+        ServiceQuotasService configured = withRules(250);
+        assertEquals(60.0, configured.getAwsDefaultServiceQuota("vpc", RULES_CODE, "us-east-1", ACCOUNT_ID)
+                .path("Quota").path("Value").asDouble());
+        assertEquals(60.0, configured.listAwsDefaultServiceQuotas("vpc", RULES_CODE, null, null, "us-east-1", ACCOUNT_ID)
+                .path("Quotas").get(0).path("Value").asDouble());
+    }
+
+    @Test
+    void vpcCatalogListsRulesPerSecurityGroupAlongsideExistingQuotas() {
+        List<String> codes = new java.util.ArrayList<>();
+        service.listServiceQuotas("vpc", null, null, null, null, "us-east-1", ACCOUNT_ID)
+                .path("Quotas").forEach(q -> codes.add(q.path("QuotaCode").asText()));
+        assertTrue(codes.containsAll(List.of(RULES_CODE, "L-FE5A380F", "L-2AEEBF1A")), codes.toString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, -1, Integer.MIN_VALUE})
+    void rejectsRulesPerSecurityGroupBelowOneBeforeOpeningStorage(int value) {
+        EmulatorConfig config = defaultConfig();
+        when(config.services().servicequotas().rulesPerSecurityGroup()).thenReturn(value);
+        StorageFactory storageFactory = mock(StorageFactory.class);
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> new ServiceQuotasService(storageFactory, new ObjectMapper(), config));
+        assertTrue(error.getMessage().contains("rules-per-security-group"));
+        verifyNoInteractions(storageFactory);
     }
 
     @ParameterizedTest
@@ -126,8 +174,9 @@ class ServiceQuotasServiceTest {
     void vpcResolvesRealQuotaCodesWithNamesThroughGetAndList() {
         Map<String, String> want = Map.of(
                 "L-FE5A380F", "NAT gateways per Availability Zone",
-                "L-2AEEBF1A", "Rules per network ACL");
-        Map<String, Double> defaults = Map.of("L-FE5A380F", 5.0, "L-2AEEBF1A", 20.0);
+                "L-2AEEBF1A", "Rules per network ACL",
+                "L-0EA8095F", "Inbound or outbound rules per security group");
+        Map<String, Double> defaults = Map.of("L-FE5A380F", 5.0, "L-2AEEBF1A", 20.0, "L-0EA8095F", 60.0);
         for (Map.Entry<String, String> e : want.entrySet()) {
             JsonNode quota = service.getServiceQuota("vpc", e.getKey(), "us-east-1", "000000000000").path("Quota");
             assertEquals(e.getKey(), quota.path("QuotaCode").asText());
