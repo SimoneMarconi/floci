@@ -3503,10 +3503,15 @@ public class Ec2QueryHandler {
             xml.elem("stateMessage", list.getStateMessage());
         }
         xml.elem("prefixListArn", list.getPrefixListArn())
-                .elem("prefixListName", list.getPrefixListName())
-                .elem("maxEntries", list.getMaxEntries() == null ? 0 : list.getMaxEntries())
-                .elem("version", list.getVersion())
-                .elem("ownerId", list.getOwnerId());
+                .elem("prefixListName", list.getPrefixListName());
+        // AWS-managed lists carry neither maxEntries nor version on the wire.
+        if (list.getMaxEntries() != null) {
+            xml.elem("maxEntries", list.getMaxEntries());
+        }
+        if (!list.isAwsManaged()) {
+            xml.elem("version", list.getVersion());
+        }
+        xml.elem("ownerId", list.getOwnerId());
         xml.raw(tagSetXml(list.getTags()));
         return xml.build();
     }
