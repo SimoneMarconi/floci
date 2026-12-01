@@ -23,6 +23,15 @@ It defaults to 5. The AWS
 default read actions always return 5. EC2 can use this applied value for opt-in
 Standard On-Demand launch/start admission for each account and region; see [EC2 admission](ec2.md#standard-on-demand-admission).
 
+VPC's `L-0EA8095F` ("Inbound or outbound rules per security group") has a default of 60 and
+reports a configurable applied value. Set `FLOCI_SERVICES_SERVICEQUOTAS_RULES_PER_SECURITY_GROUP`
+to change it for all local accounts and regions; use an integer of at least 1, as a lower value
+prevents Floci from starting, even when Service Quotas is disabled. The AWS default read actions
+always return 60. EC2 can use this applied value for opt-in security group rule enforcement; see
+[EC2 security group rule quota](ec2.md#security-group-rule-quota).
+`RequestServiceQuotaIncrease` for it stays record-only, like `L-1216C47A`: it does not change
+the applied value.
+
 All other applied quotas and AWS default quotas return the same catalog data.
 `RequestServiceQuotaIncrease` is accepted and validated, records the request, and lets you read
 it back with `GetRequestedServiceQuotaChange` or list it with
