@@ -9,6 +9,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -33,8 +34,34 @@ class ServiceQuotasStartupValidatorTest {
         assertDoesNotThrow(() -> validator.onStart(new StartupEvent()));
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {0, -1, Integer.MIN_VALUE})
+    void rulesPerSecurityGroupBelowOneIsRejected(int value) {
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> ServiceQuotasStartupValidator.validateRulesPerSecurityGroup(value));
+        assertTrue(error.getMessage().contains("floci.services.servicequotas.rules-per-security-group"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 60, Integer.MAX_VALUE})
+    void rulesPerSecurityGroupOfOneOrMoreIsAccepted(int value) {
+        assertDoesNotThrow(() -> ServiceQuotasStartupValidator.validateRulesPerSecurityGroup(value));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, -1})
+    void invalidRulesPerSecurityGroupIsRejectedByStartupObserver(int value) {
+        ServiceQuotasStartupValidator validator = validator(5, value);
+        assertThrows(IllegalArgumentException.class, () -> validator.onStart(new StartupEvent()));
+    }
+
     private static ServiceQuotasStartupValidator validator(int value) {
+        return validator(value, 60);
+    }
+
+    private static ServiceQuotasStartupValidator validator(int value, int rulesPerSecurityGroup) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().servicequotas().rulesPerSecurityGroup()).thenReturn(rulesPerSecurityGroup);
         when(config.services().servicequotas().standardOnDemandVcpus()).thenReturn(value);
         return new ServiceQuotasStartupValidator(config);
     }
