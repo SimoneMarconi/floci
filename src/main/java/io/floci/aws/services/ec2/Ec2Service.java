@@ -2353,7 +2353,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         List<ManagedPrefixList> lists = new ArrayList<>(defaultAwsManagedPrefixLists(region));
         for (PrefixList configured : configuredManagedPrefixLists.getOrDefault(region, List.of())) {
             lists.add(awsManagedPrefixList(region, configured.getPrefixListId(),
-                    configured.getPrefixListName(), configured.getCidrs()));
+                    configured.getPrefixListName(), configured.getCidrs(),
+                    configured.getWeight() != null ? configured.getWeight() : configured.getCidrs().size()));
         }
         return lists;
     }
@@ -2396,6 +2397,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             || !list.getPrefixListId().matches("pl-(?:[0-9a-f]{8}|[0-9a-f]{17})")
                             || list.getPrefixListName() == null || list.getPrefixListName().isBlank()
                             || list.getCidrs() == null || list.getCidrs().isEmpty()
+                            || (list.getWeight() != null && list.getWeight() < 1)
                             || !ids.add(list.getPrefixListId()) || !names.add(list.getPrefixListName())) {
                         throw new IllegalArgumentException("Invalid or duplicate prefix list in " + region.getKey());
                     }
@@ -2430,12 +2432,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private List<ManagedPrefixList> defaultAwsManagedPrefixLists(String region) {
         List<ManagedPrefixList> lists = new ArrayList<>(List.of(
                 awsManagedPrefixList(region, "pl-63a5400a", "com.amazonaws." + region + ".s3",
-                        List.of("52.216.0.0/15", "54.231.0.0/16")),
+                        List.of("52.216.0.0/15", "54.231.0.0/16"), 1),
                 awsManagedPrefixList(region, "pl-02cd2c6b", "com.amazonaws." + region + ".dynamodb",
-                        List.of("3.218.182.0/24", "52.94.0.0/22"))));
+                        List.of("3.218.182.0/24", "52.94.0.0/22"), 1)));
         if (AwsRegions.DEFAULT_PARTITION.equals(partitionForRegion(region))) {
             lists.add(awsManagedPrefixList(region, CLOUDFRONT_ORIGIN_FACING_PREFIX_LIST_ID,
-                    CLOUDFRONT_ORIGIN_FACING_PREFIX_LIST_NAME, CLOUDFRONT_ORIGIN_FACING_CIDRS));
+                    CLOUDFRONT_ORIGIN_FACING_PREFIX_LIST_NAME, CLOUDFRONT_ORIGIN_FACING_CIDRS, 55));
         }
         return lists;
     }
@@ -2445,7 +2447,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return regionResolver != null ? regionResolver.partitionForRegion(region) : AwsRegions.partitionFor(region);
     }
 
-    private ManagedPrefixList awsManagedPrefixList(String region, String id, String name, List<String> cidrs) {
+    private ManagedPrefixList awsManagedPrefixList(String region, String id, String name, List<String> cidrs,
+                                                  int weight) {
         ManagedPrefixList list = new ManagedPrefixList();
         list.setPrefixListId(id);
         list.setPrefixListName(name);
@@ -2455,7 +2458,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 "prefix-list/" + id).toString());
         list.setAddressFamily("IPv4");
         list.setState("create-complete");
-        list.setMaxEntries(cidrs.size());
+        list.setWeight(weight);
         list.setVersion(1);
         list.setRegion(region);
         list.setAwsManaged(true);
