@@ -8,12 +8,18 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.model.IpPermission;
 import io.floci.aws.services.ec2.model.IpRange;
 import io.floci.aws.services.ec2.model.Ipv6Range;
+import io.floci.aws.services.ec2.model.ManagedPrefixList;
+import io.floci.aws.services.ec2.model.PrefixListEntry;
 import io.floci.aws.services.ec2.model.PrefixListId;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.UserIdGroupPair;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -24,6 +30,7 @@ import static org.mockito.Mockito.*;
 
 class Ec2SecurityGroupRuleQuotaTest {
     private static final String REGION = "us-east-1";
+    private static final java.util.concurrent.atomic.AtomicInteger GROUPS = new java.util.concurrent.atomic.AtomicInteger();
     private static final String CODE = "RulesPerSecurityGroupLimitExceeded";
 
     @Test
@@ -169,10 +176,149 @@ class Ec2SecurityGroupRuleQuotaTest {
         on.authorizeSecurityGroupEgress(REGION, id, List.of(cidrs(1, 100)));
     }
 
+    private static final String S3 = "pl-63a5400a";
+    private static final String CLOUDFRONT = "pl-3b927c52";
+
+    @Test
+    void s3ListCostsOneIpv4() {
+        Ec2Service service = service(60, true);
+        String ok = group(service);
+        service.authorizeSecurityGroupIngress(REGION, ok, List.of(cidrs(59)));
+        service.authorizeSecurityGroupIngress(REGION, ok, List.of(list(S3)));
+        assertEquals(60, ruleCount(service, ok));
+
+        String full = group(service);
+        service.authorizeSecurityGroupIngress(REGION, full, List.of(cidrs(60)));
+        AwsException failure = assertThrows(AwsException.class,
+                () -> service.authorizeSecurityGroupIngress(REGION, full, List.of(list(S3))));
+        assertEquals(CODE, failure.getErrorCode());
+    }
+
+    @Test
+    void cloudFrontListCostsItsWeightOf55() {
+        Ec2Service service = service(60, true);
+        String id = group(service);
+        service.authorizeSecurityGroupIngress(REGION, id, List.of(cidrs(5)));
+        service.authorizeSecurityGroupIngress(REGION, id, List.of(list(CLOUDFRONT)));
+        AwsException further = assertThrows(AwsException.class,
+                () -> service.authorizeSecurityGroupIngress(REGION, id, List.of(cidrs(1, 100))));
+        assertEquals(CODE, further.getErrorCode());
+
+        String tooFull = group(service);
+        service.authorizeSecurityGroupIngress(REGION, tooFull, List.of(cidrs(6)));
+        AwsException failure = assertThrows(AwsException.class,
+                () -> service.authorizeSecurityGroupIngress(REGION, tooFull, List.of(list(CLOUDFRONT))));
+        assertEquals(CODE, failure.getErrorCode());
+    }
+
+    @Test
+    void customerListCostsItsMaxEntriesNotItsEntryCount() {
+        Ec2Service service = service(60, true);
+        String id = group(service);
+        String list = service.createManagedPrefixList(REGION, "big", "IPv4", 61,
+                List.of(new PrefixListEntry("192.0.2.0/24", null)), List.of()).getPrefixListId();
+        assertThrows(AwsException.class,
+                () -> service.authorizeSecurityGroupIngress(REGION, id, List.of(list(list))));
+        assertEquals(0, ruleCount(service, id));
+    }
+
+    @Test
+    void customerIpv6ListCountsInIpv6Only() {
+        Ec2Service service = service(60, true);
+        String id = group(service);
+        service.authorizeSecurityGroupIngress(REGION, id, List.of(cidrs(60)));
+        String list = service.createManagedPrefixList(REGION, "v6", "IPv6", 60, List.of(), List.of())
+                .getPrefixListId();
+        service.authorizeSecurityGroupIngress(REGION, id, List.of(list(list)));
+        AwsException failure = assertThrows(AwsException.class,
+                () -> service.authorizeSecurityGroupIngress(REGION, id, List.of(ipv6(1))));
+        assertEquals(CODE, failure.getErrorCode());
+    }
+
+    @Test
+    void s3ListOnEgressCountsDefaultEgressRule() {
+        Ec2Service service = service(60, true);
+        String id = group(service);
+        service.authorizeSecurityGroupEgress(REGION, id, List.of(cidrs(59)));
+        AwsException failure = assertThrows(AwsException.class,
+                () -> service.authorizeSecurityGroupEgress(REGION, id, List.of(list(S3))));
+        assertEquals(CODE, failure.getErrorCode());
+    }
+
+    @Test
+    void storedReferenceToDeletedListCostsOneIpv4() {
+        Ec2Service service = service(60, true);
+        String id = group(service);
+        String list = service.createManagedPrefixList(REGION, "gone", "IPv4", 1, List.of(), List.of())
+                .getPrefixListId();
+        service.authorizeSecurityGroupIngress(REGION, id, List.of(cidrs(59)));
+        service.authorizeSecurityGroupIngress(REGION, id, List.of(list(list)));
+        service.deleteManagedPrefixList(REGION, list);
+        AwsException failure = assertThrows(AwsException.class,
+                () -> service.authorizeSecurityGroupIngress(REGION, id, List.of(cidrs(1, 100))));
+        assertEquals(CODE, failure.getErrorCode());
+    }
+
+    @Test
+    void catalogListCostsItsWeightOrItsCidrCount(@TempDir Path temp) throws IOException {
+        Path catalog = temp.resolve("prefix-lists.json");
+        Files.writeString(catalog, """
+                {"us-east-1": [
+                  {"prefixListId": "pl-0123456789abcdef0", "prefixListName": "explicit",
+                   "cidrs": ["192.0.2.0/24"], "weight": 20},
+                  {"prefixListId": "pl-0123456789abcdef1", "prefixListName": "implicit",
+                   "cidrs": ["198.51.100.0/24", "203.0.113.0/24", "203.0.114.0/24"]}]}
+                """);
+        EmulatorConfig config = config(60, true);
+        when(config.services().ec2().enabled()).thenReturn(true);
+        when(config.services().ec2().managedPrefixListCatalogPath()).thenReturn(Optional.of(catalog.toString()));
+        Ec2Service service = service(config);
+
+        String twenty = group(service);
+        service.authorizeSecurityGroupIngress(REGION, twenty, List.of(cidrs(41)));
+        assertThrows(AwsException.class, () -> service.authorizeSecurityGroupIngress(REGION, twenty,
+                List.of(list("pl-0123456789abcdef0"))));
+        String forty = group(service);
+        service.authorizeSecurityGroupIngress(REGION, forty, List.of(cidrs(40)));
+        service.authorizeSecurityGroupIngress(REGION, forty, List.of(list("pl-0123456789abcdef0")));
+
+        String three = group(service);
+        service.authorizeSecurityGroupIngress(REGION, three, List.of(cidrs(58)));
+        assertThrows(AwsException.class, () -> service.authorizeSecurityGroupIngress(REGION, three,
+                List.of(list("pl-0123456789abcdef1"))));
+        String fits = group(service);
+        service.authorizeSecurityGroupIngress(REGION, fits, List.of(cidrs(57)));
+        service.authorizeSecurityGroupIngress(REGION, fits, List.of(list("pl-0123456789abcdef1")));
+    }
+
+    @Test
+    void flagOffAllowsCustomerListOverQuota() {
+        Ec2Service service = service(60, false);
+        String id = group(service);
+        String list = service.createManagedPrefixList(REGION, "big", "IPv4", 100, List.of(), List.of())
+                .getPrefixListId();
+        service.authorizeSecurityGroupIngress(REGION, id, List.of(list(list)));
+        assertEquals(1, ruleCount(service, id));
+    }
+
     // ---- helpers ----
 
+    private static int ruleCount(Ec2Service service, String id) {
+        return (int) service.describeSecurityGroupRules(REGION, List.of(id), List.of()).stream()
+                .filter(r -> !r.isEgress()).count();
+    }
+
+    private static IpPermission list(String listId) {
+        IpPermission perm = new IpPermission();
+        perm.setIpProtocol("tcp");
+        perm.setFromPort(22);
+        perm.setToPort(22);
+        perm.setPrefixListIds(List.of(new PrefixListId(listId, null)));
+        return perm;
+    }
+
     private static String group(Ec2Service service) {
-        return service.createSecurityGroup(REGION, "g", "d", null).getGroupId();
+        return service.createSecurityGroup(REGION, "g" + GROUPS.incrementAndGet(), "d", null).getGroupId();
     }
 
     private static int inboundRuleCount(Ec2Service service, String id) {
