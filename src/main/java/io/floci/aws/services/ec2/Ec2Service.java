@@ -9468,7 +9468,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private void requireRuleQuota(String region, SecurityGroup group, List<IpPermission> requested, boolean egress,
                                   Map<String, ManagedPrefixList> resolvedLists) {
         List<IpPermission> stored = egress ? group.getIpPermissionsEgress() : group.getIpPermissions();
-        long[] existing = ruleCost(stored, resolvedLists);
+        Map<String, ManagedPrefixList> known = new HashMap<>(resolvedLists);
+        if (nullToEmpty(stored).stream().anyMatch(p -> !nullToEmpty(p.getPrefixListIds()).isEmpty())) {
+            describeManagedPrefixLists(region, List.of(), Map.of())
+                    .forEach(list -> known.putIfAbsent(list.getPrefixListId(), list));
+        }
+        long[] existing = ruleCost(stored, known);
         long[] added = ruleCost(requested, resolvedLists);
         int quota = appliedRulesPerSecurityGroup();
         for (int family = 0; family < added.length; family++) {
@@ -9487,6 +9492,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             int v6 = nullToEmpty(perm.getIpv6Ranges()).size() + pairs;
             if (v4 == 0 && v6 == 0 && nullToEmpty(perm.getPrefixListIds()).isEmpty()) {
                 v4 = 1;
+            }
+            for (PrefixListId reference : nullToEmpty(perm.getPrefixListIds())) {
+                ManagedPrefixList list = resolvedLists.get(reference.getPrefixListId());
+                if (list == null) {
+                    v4 += 1;
+                } else if (list.isAwsManaged()) {
+                    v4 += list.getWeight();
+                } else if ("IPv6".equals(list.getAddressFamily())) {
+                    v6 += list.getMaxEntries();
+                } else {
+                    v4 += list.getMaxEntries();
+                }
             }
             total[0] += v4;
             total[1] += v6;
