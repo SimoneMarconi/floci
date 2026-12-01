@@ -9322,9 +9322,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         synchronized (attachmentTopologyLock(region)) {
             synchronized (lockFor(key(region, groupId))) {
                 SecurityGroup sg = getRequiredSecurityGroup(region, groupId);
-                requireKnownPrefixLists(region, permissions);
+                Map<String, ManagedPrefixList> resolvedLists = requireKnownPrefixLists(region, permissions);
                 if (dryRun) {
                     throw dryRunOperation();
+                }
+                if (config.services().ec2().enforceSecurityGroupRuleQuotas()) {
+                    requireRuleQuota(region, sg, permissions, false, resolvedLists);
                 }
                 List<IpPermission> next = new ArrayList<>(sg.getIpPermissions());
                 for (IpPermission perm : permissions) {
@@ -9355,9 +9358,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         synchronized (attachmentTopologyLock(region)) {
             synchronized (lockFor(key(region, groupId))) {
                 SecurityGroup sg = getRequiredSecurityGroup(region, groupId);
-                requireKnownPrefixLists(region, permissions);
+                Map<String, ManagedPrefixList> resolvedLists = requireKnownPrefixLists(region, permissions);
                 if (dryRun) {
                     throw dryRunOperation();
+                }
+                if (config.services().ec2().enforceSecurityGroupRuleQuotas()) {
+                    requireRuleQuota(region, sg, permissions, true, resolvedLists);
                 }
                 List<IpPermission> next = new ArrayList<>(sg.getIpPermissionsEgress());
                 for (IpPermission perm : permissions) {
@@ -9436,15 +9442,61 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * Resolves every prefix list a request names before anything is written. AWS rejects the whole
      * call, so a permission carrying a valid CIDR alongside an unknown list must persist neither.
      */
-    private void requireKnownPrefixLists(String region, List<IpPermission> permissions) {
+    private Map<String, ManagedPrefixList> requireKnownPrefixLists(String region, List<IpPermission> permissions) {
+        Map<String, ManagedPrefixList> resolved = new HashMap<>();
         for (IpPermission perm : permissions) {
             if (perm.getPrefixListIds() == null) {
                 continue;
             }
             for (PrefixListId prefixList : perm.getPrefixListIds()) {
-                getRequiredManagedPrefixList(region, prefixList.getPrefixListId());
+                resolved.put(prefixList.getPrefixListId(),
+                        getRequiredManagedPrefixList(region, prefixList.getPrefixListId()));
             }
         }
+        return resolved;
+    }
+
+    private int appliedRulesPerSecurityGroup() {
+        return config.services().servicequotas() == null ? 60
+                : config.services().servicequotas().rulesPerSecurityGroup();
+    }
+
+    /**
+     * Refuses a request that would push a rule bucket (direction x address family) above the rule
+     * quota. A bucket the request does not add to is never refused, even when already over.
+     */
+    private void requireRuleQuota(String region, SecurityGroup group, List<IpPermission> requested, boolean egress,
+                                  Map<String, ManagedPrefixList> resolvedLists) {
+        List<IpPermission> stored = egress ? group.getIpPermissionsEgress() : group.getIpPermissions();
+        long[] existing = ruleCost(stored, resolvedLists);
+        long[] added = ruleCost(requested, resolvedLists);
+        int quota = appliedRulesPerSecurityGroup();
+        for (int family = 0; family < added.length; family++) {
+            if (added[family] > 0 && existing[family] + added[family] > quota) {
+                throw rulesPerSecurityGroupLimitExceeded();
+            }
+        }
+    }
+
+    /** Total rule cost of the permissions, as {IPv4, IPv6}. */
+    private long[] ruleCost(List<IpPermission> permissions, Map<String, ManagedPrefixList> resolvedLists) {
+        long[] total = new long[2];
+        for (IpPermission perm : nullToEmpty(permissions)) {
+            int pairs = nullToEmpty(perm.getUserIdGroupPairs()).size();
+            int v4 = nullToEmpty(perm.getIpRanges()).size() + pairs;
+            int v6 = nullToEmpty(perm.getIpv6Ranges()).size() + pairs;
+            if (v4 == 0 && v6 == 0 && nullToEmpty(perm.getPrefixListIds()).isEmpty()) {
+                v4 = 1;
+            }
+            total[0] += v4;
+            total[1] += v6;
+        }
+        return total;
+    }
+
+    private AwsException rulesPerSecurityGroupLimitExceeded() {
+        return new AwsException("RulesPerSecurityGroupLimitExceeded",
+                "The maximum number of rules per security group has been reached.", 400);
     }
 
     private SecurityGroupRule newRule(String groupId, IpPermission perm, boolean egress) {
