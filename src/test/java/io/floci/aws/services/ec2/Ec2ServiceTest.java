@@ -8742,7 +8742,8 @@ class Ec2ServiceTest {
             assertEquals("AWS", list.getOwnerId());
             assertTrue(list.isAwsManaged());
             assertEquals("IPv4", list.getAddressFamily());
-            assertEquals(49, list.getMaxEntries());
+            assertEquals(55, list.getWeight());
+            assertNull(list.getMaxEntries());
             assertEquals("arn:aws:ec2:" + region + ":aws:prefix-list/pl-3b927c52", list.getPrefixListArn());
         }
 
