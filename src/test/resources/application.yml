@@ -358,6 +358,8 @@ floci:
     ec2:
       # Opt-in Standard On-Demand vCPU admission. FLOCI_SERVICES_EC2_ENFORCE_VCPU_QUOTAS
       enforce-vcpu-quotas: false
+      # Opt-in security group rule quota admission. FLOCI_SERVICES_EC2_ENFORCE_SECURITY_GROUP_RULE_QUOTAS
+      enforce-security-group-rule-quotas: false
       # Optional complete catalog override for locally built guest images.
       image-catalog-path: ${FLOCI_SERVICES_EC2_IMAGE_CATALOG_PATH:}
       managed-prefix-list-catalog-path: ${FLOCI_SERVICES_EC2_MANAGED_PREFIX_LIST_CATALOG_PATH:}
@@ -624,6 +626,8 @@ floci:
     servicequotas:
       enabled: true
       standard-on-demand-vcpus: 5
+      # Applied rules per security group (at least 1). FLOCI_SERVICES_SERVICEQUOTAS_RULES_PER_SECURITY_GROUP
+      rules-per-security-group: 60
     verifiedpermissions:
       enabled: true
     ram:

@@ -1356,6 +1356,10 @@ public interface EmulatorConfig {
 
         @WithDefault("5")
         int standardOnDemandVcpus();
+
+        /** Applied maximum number of rules per security group, used when rule quota enforcement is on. */
+        @WithDefault("60")
+        int rulesPerSecurityGroup();
     }
 
     interface VerifiedPermissionsServiceConfig {
@@ -4074,6 +4078,10 @@ public interface EmulatorConfig {
         /** Enables RunInstances and StartInstances checks against current running vCPU usage. */
         @WithDefault("false")
         boolean enforceVcpuQuotas();
+
+        /** Enables security group rule count checks against the applied rules-per-security-group quota. */
+        @WithDefault("false")
+        boolean enforceSecurityGroupRuleQuotas();
 
         /**
          * When true, DescribeInstances and IMDS report each instance's CFN- and
