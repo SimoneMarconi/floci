@@ -28,6 +28,8 @@ public class ManagedPrefixList {
     private String stateMessage;
     private Integer maxEntries;
     private long version = 1;
+    /** Rule-quota weight; set on AWS-managed lists only and never serialized on the wire. */
+    private Integer weight;
     private String ownerId;
     private String region;
     private boolean awsManaged;
@@ -56,6 +58,9 @@ public class ManagedPrefixList {
 
     public Integer getMaxEntries() { return maxEntries; }
     public void setMaxEntries(Integer maxEntries) { this.maxEntries = maxEntries; }
+
+    public Integer getWeight() { return weight; }
+    public void setWeight(Integer weight) { this.weight = weight; }
 
     public long getVersion() { return version; }
     public void setVersion(long version) { this.version = version; }

@@ -97,6 +97,43 @@ class Ec2ManagedPrefixListIntegrationTest {
 
     @Test
     @Order(3)
+    void awsManagedListsCarryNeitherMaxEntriesNorVersion() {
+        io.restassured.path.xml.XmlPath xml = given()
+            .formParam("Action", "DescribeManagedPrefixLists")
+            .formParam("Filter.1.Name", "owner-id")
+            .formParam("Filter.1.Value.1", "AWS")
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .extract().xmlPath();
+
+        java.util.List<String> ids = xml.getList("DescribeManagedPrefixListsResponse.prefixListSet.item.prefixListId");
+        Assertions.assertTrue(ids.containsAll(java.util.List.of("pl-63a5400a", "pl-02cd2c6b", "pl-3b927c52")));
+        Assertions.assertEquals(0,
+                xml.getList("DescribeManagedPrefixListsResponse.prefixListSet.item.maxEntries").size());
+        Assertions.assertEquals(0,
+                xml.getList("DescribeManagedPrefixListsResponse.prefixListSet.item.version").size());
+    }
+
+    @Test
+    @Order(3)
+    void customerManagedListStillReturnsMaxEntriesAndVersionOnDescribe() {
+        given()
+            .formParam("Action", "DescribeManagedPrefixLists")
+            .formParam("PrefixListId.1", prefixListId)
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("DescribeManagedPrefixListsResponse.prefixListSet.item.maxEntries", equalTo("5"))
+            .body("DescribeManagedPrefixListsResponse.prefixListSet.item.version", equalTo("1"));
+    }
+
+    @Test
+    @Order(3)
     void getEntriesReturnsTheCloudFrontOriginFacingRanges() {
         given()
             .formParam("Action", "GetManagedPrefixListEntries")

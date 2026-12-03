@@ -25,6 +25,10 @@ import java.util.Map;
  *   {@code floci.services.servicequotas.standard-on-demand-vcpus=2}, refuses a launch that would run
  *   more than two Standard On-Demand vCPUs. {@code Ec2VcpuAdmissionIntegrationTest} relies on
  *   them.</li>
+ *   <li>{@code floci.services.ec2.enforce-security-group-rule-quotas=true}, with
+ *   {@code floci.services.servicequotas.rules-per-security-group=5}, refuses a security group rule
+ *   that would take an ingress or egress bucket past five rules.
+ *   {@code Ec2SecurityGroupRuleQuotaIntegrationTest} relies on them.</li>
  *   <li>{@code floci.services.iot.mqtt.port=}{@value #MQTT_PORT} moves the MQTT broker off the
  *   shipped 1883, which a developer's running Floci may hold. The test config leaves
  *   {@code auto-start} off, so the broker listens only once something needs it.
@@ -33,8 +37,8 @@ import java.util.Map;
  * </ul>
  *
  * <p>Each is inert for the other classes: none of them calls a service switched off here, files a
- * delegation request as the partner account, restores an S3 object, launches an instance or
- * reaches the MQTT broker. Their requests go to IAM, CloudFormation for an IAM role, S3, EC2,
+ * delegation request as the partner account, restores an S3 object, launches an instance, authorizes
+ * more than five rules in one security group bucket or reaches the MQTT broker. Their requests go to IAM, CloudFormation for an IAM role, S3, EC2,
  * Service Quotas and IoT, and to the disabled services only from
  * {@code ServiceEnablementIntegrationTest}. It stays apart from
  * {@link ScopedServiceSettingsProfile}, whose classes call DynamoDB, ECS and FIS.
@@ -67,6 +71,8 @@ public class ServicesOffSettingsProfile implements QuarkusTestProfile {
                 Map.entry("floci.services.s3.restore-completion-delay-seconds", "60"),
                 Map.entry("floci.services.ec2.enforce-vcpu-quotas", "true"),
                 Map.entry("floci.services.servicequotas.standard-on-demand-vcpus", "2"),
+                Map.entry("floci.services.ec2.enforce-security-group-rule-quotas", "true"),
+                Map.entry("floci.services.servicequotas.rules-per-security-group", "5"),
                 Map.entry("floci.services.iot.mqtt.port", Integer.toString(MQTT_PORT)));
     }
 }

@@ -17,6 +17,14 @@ public class ServiceQuotasStartupValidator {
 
     void onStart(@Observes StartupEvent ignored) {
         validateStandardOnDemandVcpus(config.services().servicequotas().standardOnDemandVcpus());
+        validateRulesPerSecurityGroup(config.services().servicequotas().rulesPerSecurityGroup());
+    }
+
+    public static void validateRulesPerSecurityGroup(int value) {
+        if (value < 1) {
+            throw new IllegalArgumentException(
+                    "floci.services.servicequotas.rules-per-security-group must be at least 1");
+        }
     }
 
     public static void validateStandardOnDemandVcpus(int value) {

@@ -34,8 +34,8 @@ import java.util.zip.CRC32;
  * executions"), plus a deterministic generic set for any other service code.
  * Unmodeled values are deliberately generous so local pipelines that gate on
  * quota headroom never stall on a limit the emulator does not enforce.
- * Applied EC2 Standard On-Demand vCPU values use local configuration; AWS defaults
- * retain the catalog value.
+ * Applied EC2 Standard On-Demand vCPU and VPC rules-per-security-group values use local
+ * configuration; AWS defaults retain the catalog value.
  *
  * @see <a href="https://docs.aws.amazon.com/servicequotas/2019-06-24/apireference/Welcome.html">Service Quotas API</a>
  */
@@ -77,7 +77,8 @@ public class ServiceQuotasService {
             // compares its desired value against these before requesting an increase.
             "vpc", List.of(
                     new QuotaDefinition("L-FE5A380F", "NAT gateways per Availability Zone", 5.0, false),
-                    new QuotaDefinition("L-2AEEBF1A", "Rules per network ACL", 20.0, false)));
+                    new QuotaDefinition("L-2AEEBF1A", "Rules per network ACL", 20.0, false),
+                    new QuotaDefinition("L-0EA8095F", "Inbound or outbound rules per security group", 60.0, false)));
 
     private static final List<String> GENERIC_QUOTA_NAMES = List.of(
             "Resources per Region",
@@ -86,6 +87,7 @@ public class ServiceQuotasService {
 
     private final ObjectMapper objectMapper;
     private final int standardOnDemandVcpus;
+    private final int rulesPerSecurityGroup;
     private final StorageBackend<String, ObjectNode> requestedQuotaStore;
     private final Object openRequestLock = new Object();
 
@@ -94,6 +96,8 @@ public class ServiceQuotasService {
         this.objectMapper = objectMapper;
         this.standardOnDemandVcpus = config.services().servicequotas().standardOnDemandVcpus();
         ServiceQuotasStartupValidator.validateStandardOnDemandVcpus(standardOnDemandVcpus);
+        this.rulesPerSecurityGroup = config.services().servicequotas().rulesPerSecurityGroup();
+        ServiceQuotasStartupValidator.validateRulesPerSecurityGroup(rulesPerSecurityGroup);
         this.requestedQuotaStore = storageFactory.create("servicequotas",
                 "servicequotas-requested-changes.json",
                 new TypeReference<Map<String, ObjectNode>>() {});
@@ -213,8 +217,12 @@ public class ServiceQuotasService {
                 serviceCode + "/" + quota.quotaCode()).toString());
         node.put("QuotaCode", quota.quotaCode());
         node.put("QuotaName", quota.quotaName());
-        double value = applied && "ec2".equals(serviceCode) && "L-1216C47A".equals(quota.quotaCode())
-                ? standardOnDemandVcpus : quota.value();
+        double value = quota.value();
+        if (applied && "ec2".equals(serviceCode) && "L-1216C47A".equals(quota.quotaCode())) {
+            value = standardOnDemandVcpus;
+        } else if (applied && "vpc".equals(serviceCode) && "L-0EA8095F".equals(quota.quotaCode())) {
+            value = rulesPerSecurityGroup;
+        }
         node.put("Value", value);
         node.put("Unit", "None");
         node.put("Adjustable", true);

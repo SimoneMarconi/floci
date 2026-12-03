@@ -7827,6 +7827,65 @@ class Ec2ServiceTest {
     }
 
     @ParameterizedTest
+    @CsvSource({"pl-63a5400a,1", "pl-02cd2c6b,1", "pl-3b927c52,55"})
+    void builtInAwsManagedPrefixListsHaveTheirWeightAndNoMaxEntries(String id, int weight, @TempDir Path temp) {
+        EmulatorConfig config = mockConfig(true);
+        when(config.services().ec2().enabled()).thenReturn(true);
+        Ec2Service service = prefixListService(config);
+
+        ManagedPrefixList list = service.describeManagedPrefixLists("us-east-1", List.of(id), Map.of()).getFirst();
+
+        assertEquals(weight, list.getWeight());
+        assertNull(list.getMaxEntries());
+        assertEquals(1, list.getVersion());
+        assertFalse(service.getManagedPrefixListEntries("us-east-1", id, null).isEmpty());
+        assertFalse(service.getManagedPrefixListEntries("us-east-1", id, 1L).isEmpty());
+    }
+
+    @Test
+    void catalogPrefixListWeightDefaultsToTheCidrCountAndHonoursAnExplicitOne(@TempDir Path temp) throws IOException {
+        Path catalog = temp.resolve("prefix-lists.json");
+        Files.writeString(catalog, """
+                {"eu-west-1": [
+                  {"prefixListId": "pl-0123456789abcdef0", "prefixListName": "explicit",
+                   "cidrs": ["192.0.2.0/24"], "weight": 20},
+                  {"prefixListId": "pl-0123456789abcdef1", "prefixListName": "implicit",
+                   "cidrs": ["198.51.100.0/24", "203.0.113.0/24", "203.0.114.5/24"]}]}
+                """);
+        EmulatorConfig config = mockConfig(true);
+        when(config.services().ec2().enabled()).thenReturn(true);
+        when(config.services().ec2().managedPrefixListCatalogPath()).thenReturn(Optional.of(catalog.toString()));
+        Ec2Service service = prefixListService(config);
+
+        ManagedPrefixList explicit = service.describeManagedPrefixLists("eu-west-1",
+                List.of("pl-0123456789abcdef0"), Map.of()).getFirst();
+        ManagedPrefixList implicit = service.describeManagedPrefixLists("eu-west-1",
+                List.of("pl-0123456789abcdef1"), Map.of()).getFirst();
+
+        assertEquals(20, explicit.getWeight());
+        assertNull(explicit.getMaxEntries());
+        assertEquals(3, implicit.getWeight());
+        assertNull(implicit.getMaxEntries());
+        assertEquals(1, implicit.getVersion());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "-1"})
+    void catalogPrefixListWithANonPositiveWeightFailsStartup(String weight, @TempDir Path temp) throws IOException {
+        Path catalog = temp.resolve("prefix-lists.json");
+        Files.writeString(catalog, """
+                {"eu-west-1": [{"prefixListId": "pl-0123456789abcdef0", "prefixListName": "bad",
+                  "cidrs": ["192.0.2.0/24"], "weight": %s}]}
+                """.formatted(weight));
+        EmulatorConfig config = mockConfig(true);
+        when(config.services().ec2().enabled()).thenReturn(true);
+        when(config.services().ec2().managedPrefixListCatalogPath()).thenReturn(Optional.of(catalog.toString()));
+
+        IllegalStateException error = assertThrows(IllegalStateException.class, () -> prefixListService(config));
+        assertTrue(error.getMessage().startsWith("Invalid EC2 managed prefix list catalog"));
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {
             "not-json",
             "null",
@@ -7875,7 +7934,8 @@ class Ec2ServiceTest {
         List<ManagedPrefixList> cloudFront = service.describeManagedPrefixLists("eu-west-1",
                 List.of("pl-3b927c52"), Map.of());
         assertEquals(1, cloudFront.size());
-        assertEquals(49, cloudFront.getFirst().getMaxEntries());
+        assertEquals(55, cloudFront.getFirst().getWeight());
+        assertNull(cloudFront.getFirst().getMaxEntries());
         List<String> cidrs = service.getManagedPrefixListEntries("eu-west-1", "pl-3b927c52", null).stream()
                 .map(PrefixListEntry::getCidr)
                 .toList();
@@ -8277,7 +8337,8 @@ class Ec2ServiceTest {
             assertEquals("AWS", list.getOwnerId());
             assertTrue(list.isAwsManaged());
             assertEquals("IPv4", list.getAddressFamily());
-            assertEquals(49, list.getMaxEntries());
+            assertEquals(55, list.getWeight());
+            assertNull(list.getMaxEntries());
             assertEquals("arn:aws:ec2:" + region + ":aws:prefix-list/pl-3b927c52", list.getPrefixListArn());
         }
 

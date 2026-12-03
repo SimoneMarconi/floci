@@ -2403,7 +2403,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         List<ManagedPrefixList> lists = new ArrayList<>(defaultAwsManagedPrefixLists(region));
         for (PrefixList configured : configuredManagedPrefixLists.getOrDefault(region, List.of())) {
             lists.add(awsManagedPrefixList(region, configured.getPrefixListId(),
-                    configured.getPrefixListName(), configured.getCidrs()));
+                    configured.getPrefixListName(), configured.getCidrs(),
+                    configured.getWeight() != null ? configured.getWeight() : configured.getCidrs().size()));
         }
         return lists;
     }
@@ -2446,6 +2447,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             || !list.getPrefixListId().matches("pl-(?:[0-9a-f]{8}|[0-9a-f]{17})")
                             || list.getPrefixListName() == null || list.getPrefixListName().isBlank()
                             || list.getCidrs() == null || list.getCidrs().isEmpty()
+                            || (list.getWeight() != null && list.getWeight() < 1)
                             || !ids.add(list.getPrefixListId()) || !names.add(list.getPrefixListName())) {
                         throw new IllegalArgumentException("Invalid or duplicate prefix list in " + region.getKey());
                     }
@@ -2480,12 +2482,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private List<ManagedPrefixList> defaultAwsManagedPrefixLists(String region) {
         List<ManagedPrefixList> lists = new ArrayList<>(List.of(
                 awsManagedPrefixList(region, "pl-63a5400a", "com.amazonaws." + region + ".s3",
-                        List.of("52.216.0.0/15", "54.231.0.0/16")),
+                        List.of("52.216.0.0/15", "54.231.0.0/16"), 1),
                 awsManagedPrefixList(region, "pl-02cd2c6b", "com.amazonaws." + region + ".dynamodb",
-                        List.of("3.218.182.0/24", "52.94.0.0/22"))));
+                        List.of("3.218.182.0/24", "52.94.0.0/22"), 1)));
         if (AwsRegions.DEFAULT_PARTITION.equals(partitionForRegion(region))) {
             lists.add(awsManagedPrefixList(region, CLOUDFRONT_ORIGIN_FACING_PREFIX_LIST_ID,
-                    CLOUDFRONT_ORIGIN_FACING_PREFIX_LIST_NAME, CLOUDFRONT_ORIGIN_FACING_CIDRS));
+                    CLOUDFRONT_ORIGIN_FACING_PREFIX_LIST_NAME, CLOUDFRONT_ORIGIN_FACING_CIDRS, 55));
         }
         return lists;
     }
@@ -2495,7 +2497,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return regionResolver != null ? regionResolver.partitionForRegion(region) : AwsRegions.partitionFor(region);
     }
 
-    private ManagedPrefixList awsManagedPrefixList(String region, String id, String name, List<String> cidrs) {
+    private ManagedPrefixList awsManagedPrefixList(String region, String id, String name, List<String> cidrs,
+                                                  int weight) {
         ManagedPrefixList list = new ManagedPrefixList();
         list.setPrefixListId(id);
         list.setPrefixListName(name);
@@ -2505,7 +2508,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 "prefix-list/" + id).toString());
         list.setAddressFamily("IPv4");
         list.setState("create-complete");
-        list.setMaxEntries(cidrs.size());
+        list.setWeight(weight);
         list.setVersion(1);
         list.setRegion(region);
         list.setAwsManaged(true);
@@ -9410,9 +9413,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         synchronized (attachmentTopologyLock(region)) {
             synchronized (lockFor(key(region, groupId))) {
                 SecurityGroup sg = getRequiredSecurityGroup(region, groupId);
-                requireKnownPrefixLists(region, permissions);
+                Map<String, ManagedPrefixList> resolvedLists = requireKnownPrefixLists(region, permissions);
                 if (dryRun) {
                     throw dryRunOperation();
+                }
+                if (config.services().ec2().enforceSecurityGroupRuleQuotas()) {
+                    requireRuleQuota(region, sg, permissions, false, resolvedLists);
                 }
                 List<IpPermission> next = new ArrayList<>(sg.getIpPermissions());
                 for (IpPermission perm : permissions) {
@@ -9443,9 +9449,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         synchronized (attachmentTopologyLock(region)) {
             synchronized (lockFor(key(region, groupId))) {
                 SecurityGroup sg = getRequiredSecurityGroup(region, groupId);
-                requireKnownPrefixLists(region, permissions);
+                Map<String, ManagedPrefixList> resolvedLists = requireKnownPrefixLists(region, permissions);
                 if (dryRun) {
                     throw dryRunOperation();
+                }
+                if (config.services().ec2().enforceSecurityGroupRuleQuotas()) {
+                    requireRuleQuota(region, sg, permissions, true, resolvedLists);
                 }
                 List<IpPermission> next = new ArrayList<>(sg.getIpPermissionsEgress());
                 for (IpPermission perm : permissions) {
@@ -9524,15 +9533,78 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * Resolves every prefix list a request names before anything is written. AWS rejects the whole
      * call, so a permission carrying a valid CIDR alongside an unknown list must persist neither.
      */
-    private void requireKnownPrefixLists(String region, List<IpPermission> permissions) {
+    private Map<String, ManagedPrefixList> requireKnownPrefixLists(String region, List<IpPermission> permissions) {
+        Map<String, ManagedPrefixList> resolved = new HashMap<>();
         for (IpPermission perm : permissions) {
             if (perm.getPrefixListIds() == null) {
                 continue;
             }
             for (PrefixListId prefixList : perm.getPrefixListIds()) {
-                getRequiredManagedPrefixList(region, prefixList.getPrefixListId());
+                resolved.put(prefixList.getPrefixListId(),
+                        getRequiredManagedPrefixList(region, prefixList.getPrefixListId()));
             }
         }
+        return resolved;
+    }
+
+    private int appliedRulesPerSecurityGroup() {
+        return config.services().servicequotas() == null ? 60
+                : config.services().servicequotas().rulesPerSecurityGroup();
+    }
+
+    /**
+     * Refuses a request that would push a rule bucket (direction x address family) above the rule
+     * quota. A bucket the request does not add to is never refused, even when already over.
+     */
+    private void requireRuleQuota(String region, SecurityGroup group, List<IpPermission> requested, boolean egress,
+                                  Map<String, ManagedPrefixList> resolvedLists) {
+        List<IpPermission> stored = egress ? group.getIpPermissionsEgress() : group.getIpPermissions();
+        Map<String, ManagedPrefixList> known = new HashMap<>(resolvedLists);
+        if (nullToEmpty(stored).stream().anyMatch(p -> !nullToEmpty(p.getPrefixListIds()).isEmpty())) {
+            describeManagedPrefixLists(region, List.of(), Map.of())
+                    .forEach(list -> known.putIfAbsent(list.getPrefixListId(), list));
+        }
+        long[] existing = ruleCost(stored, known);
+        long[] added = ruleCost(requested, resolvedLists);
+        int quota = appliedRulesPerSecurityGroup();
+        for (int family = 0; family < added.length; family++) {
+            if (added[family] > 0 && existing[family] + added[family] > quota) {
+                throw rulesPerSecurityGroupLimitExceeded();
+            }
+        }
+    }
+
+    /** Total rule cost of the permissions, as {IPv4, IPv6}. */
+    private long[] ruleCost(List<IpPermission> permissions, Map<String, ManagedPrefixList> resolvedLists) {
+        long[] total = new long[2];
+        for (IpPermission perm : nullToEmpty(permissions)) {
+            int pairs = nullToEmpty(perm.getUserIdGroupPairs()).size();
+            int v4 = nullToEmpty(perm.getIpRanges()).size() + pairs;
+            int v6 = nullToEmpty(perm.getIpv6Ranges()).size() + pairs;
+            if (v4 == 0 && v6 == 0 && nullToEmpty(perm.getPrefixListIds()).isEmpty()) {
+                v4 = 1;
+            }
+            for (PrefixListId reference : nullToEmpty(perm.getPrefixListIds())) {
+                ManagedPrefixList list = resolvedLists.get(reference.getPrefixListId());
+                if (list == null) {
+                    v4 += 1;
+                } else if (list.isAwsManaged()) {
+                    v4 += list.getWeight();
+                } else if ("IPv6".equals(list.getAddressFamily())) {
+                    v6 += list.getMaxEntries();
+                } else {
+                    v4 += list.getMaxEntries();
+                }
+            }
+            total[0] += v4;
+            total[1] += v6;
+        }
+        return total;
+    }
+
+    private AwsException rulesPerSecurityGroupLimitExceeded() {
+        return new AwsException("RulesPerSecurityGroupLimitExceeded",
+                "The maximum number of rules per security group has been reached.", 400);
     }
 
     private SecurityGroupRule newRule(String groupId, IpPermission perm, boolean egress) {

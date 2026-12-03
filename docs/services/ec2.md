@@ -179,6 +179,52 @@ other work consumes capacity, and changing a running instance's type is not
 covered by the Run/Start checks. Admission does not change guest cleanup,
 restart, user-data, public-address or CloudFormation lifecycle behavior.
 
+## Security group rule quota
+
+Rule quota enforcement is opt-in. Set `FLOCI_SERVICES_EC2_ENFORCE_SECURITY_GROUP_RULE_QUOTAS=true`
+(`floci.services.ec2.enforce-security-group-rule-quotas`, default `false`) to make
+`AuthorizeSecurityGroupIngress` and `AuthorizeSecurityGroupEgress` check the Rule quota
+(`L-0EA8095F`, "Inbound or outbound rules per security group").
+
+`FLOCI_SERVICES_SERVICEQUOTAS_RULES_PER_SECURITY_GROUP`
+(`floci.services.servicequotas.rules-per-security-group`) supplies the applied value
+(default `60`, at least `1`). A value below `1` stops Floci at startup, even when Service
+Quotas is disabled. Service Quotas reports this value independently of enforcement.
+
+A group has four Rule buckets: inbound IPv4, inbound IPv6, outbound IPv4 and outbound IPv6.
+Each bucket is checked against the Rule quota on its own. A request is refused when it would
+push a bucket above the quota; a bucket the request adds nothing to is never refused. Each
+source in a permission has a Rule cost in a bucket:
+
+| Source | Rule cost |
+|---|---|
+| `IpRanges` entry | 1 IPv4 |
+| `Ipv6Ranges` entry | 1 IPv6 |
+| `UserIdGroupPairs` entry | 1 IPv4 **and** 1 IPv6 |
+| Customer-managed prefix list | current `MaxEntries`, in its `AddressFamily` |
+| AWS-managed prefix list | its `weight`, in IPv4 |
+| Stored reference to a prefix list that no longer exists | 1 IPv4 |
+| Permission with no source at all | 1 IPv4 |
+
+The Prefix list weight of the built-in AWS-managed lists is 1 for S3 (`pl-63a5400a`), 1 for
+DynamoDB (`pl-02cd2c6b`) and 55 for the CloudFront origin-facing list (`pl-3b927c52`). A list
+from the managed prefix list catalog sets its own `weight` (see [Prefix Lists](#prefix-lists)).
+
+A refused request returns `RulesPerSecurityGroupLimitExceeded` (HTTP 400, "The maximum number
+of rules per security group has been reached."). Nothing from the request is stored, including
+sources that would have fit. Revoking rules is never refused.
+
+Deviations from AWS:
+
+- **No resize or delete protection for referenced prefix lists.** A customer-managed list
+  resized with `ModifyManagedPrefixList` after a rule references it can push a group over the
+  quota without a refusal, and a referenced list can still be deleted. A stored reference to a
+  deleted list then costs 1 IPv4.
+- **`DryRun` skips the quota.** A `DryRun` authorize that would exceed the quota still
+  returns `DryRunOperation`.
+- **A group already over the quota keeps its rules.** Further adds to an over-quota bucket
+  are refused, while revokes and the group's other buckets are unaffected.
+
 ## AMI to Docker Image Mapping
 
 Floci resolves AMI IDs to Docker images from the EC2 image catalog at
@@ -734,10 +780,15 @@ file inside the Floci container, for example:
   "eu-west-1": [{
     "prefixListId": "pl-0123456789abcdef0",
     "prefixListName": "example-managed-service",
-    "cidrs": ["192.0.2.0/24"]
+    "cidrs": ["192.0.2.0/24"],
+    "weight": 1
   }]
 }
 ```
+
+`weight` is optional: an integer of at least 1 that sets the list's Rule cost in the
+[security group rule quota](#security-group-rule-quota). It defaults to the number of CIDRs.
+A `weight` below 1 prevents startup.
 
 The file is read once when EC2 starts. Each entry needs a unique ID and name
 within its region and at least one IPv4 CIDR. CIDRs are normalized to network
@@ -745,7 +796,8 @@ blocks; repeated or equivalent blocks within one list are rejected. Entries
 cannot replace the built-in lists. Invalid or unreadable files prevent startup
 when EC2 is enabled; disabled EC2 does not read the catalog. Configured lists
 have the same AWS ownership, read-only behavior, security-group reference
-validation and describe/entry responses as the built-in lists. Both configured
+validation and describe/entry responses as the built-in lists. Like AWS-managed lists on
+AWS, they report no `MaxEntries` or `Version`. Both configured
 and built-in CIDRs participate in security-group policy evaluation and firewall
 rules when enforcement is enabled. They are available across accounts in their
 configured region. Leaving the setting unset keeps the built-in catalog.
@@ -1620,6 +1672,7 @@ State is reported settled rather than transitional, as elsewhere in this service
 | Environment variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_EC2_IMDS_PORT` | `9169` | Host port for the IMDS server |
+| `FLOCI_SERVICES_EC2_ENFORCE_SECURITY_GROUP_RULE_QUOTAS` | `false` | Opt in to refusing security group rule authorizations above the rule quota (see [Security group rule quota](#security-group-rule-quota)) |
 | `FLOCI_SERVICES_EC2_SSH_PORT_RANGE_START` | `2200` | Start of SSH host port range |
 | `FLOCI_SERVICES_EC2_SSH_PORT_RANGE_END` | `2299` | End of SSH host port range |
 | `FLOCI_SERVICES_EC2_PUBLISH_SECURITY_GROUP_PORTS` | `true` | Publish security-group TCP ingress ports on the host via socat sidecars |
